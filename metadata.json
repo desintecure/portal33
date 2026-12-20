@@ -1,0 +1,6 @@
+{
+  "name": "Portal AHOF | Brasil",
+  "description": "Gerador de descrições e legendas para X (Twitter) para o fã-portal brasileiro @portalahof (AHOF)",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
