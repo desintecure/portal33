@@ -20,6 +20,20 @@ const VALID_TONES = new Set(['natural', 'literal', 'fofo']);
 const MAX_CAPTION_LENGTH = 4000;
 const MAX_GLOSSARY_ITEMS = 50;
 
+let cachedAi: GoogleGenAI | null = null;
+let cachedApiKey = '';
+
+function getAiClient(apiKey: string): GoogleGenAI {
+  if (!cachedAi || cachedApiKey !== apiKey) {
+    cachedAi = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+    cachedApiKey = apiKey;
+  }
+  return cachedAi;
+}
+
 function parseBody(body: unknown): Record<string, unknown> {
   if (!body) return {};
   if (typeof body === 'string') {
@@ -156,7 +170,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
 Traduza a legenda fornecida (que pode estar em coreano, inglês, japonês, chinês, tagalo ou misturado) para o português brasileiro.
 
 REGRAS OBRIGATÓRIAS:
-1. NUNCA adicione, invente, remova ou substitua emojis, kaomojis (ex: ٩(๑>ᗨ<)۶, ㅠㅜ) ou símbolos. Preserve 100% deles exatamente como no original e na mesma posição.
+1. NUNCA adicione, invente, remova ou substitua emojis, kaomojis (ex: ٩(๑>ᗨ<)۶, ㅠㅜ) ou símbolos. Preserve 100% deles exatamente como no original e na mesma posição. Se o original não tiver emojis, a resposta não deve ter nenhum emoji.
 2. NUNCA adicione informações extras, explicações, notas, saudações, hashtags (#AHOF #아홉) ou @AHOF_official que não estejam na legenda original.
 3. Traduza exatamente o que está escrito na legenda original, sem acrescentar nem omitir palavras de significado.
 4. Preserve as quebras de linha da legenda original.
@@ -165,19 +179,17 @@ REGRAS OBRIGATÓRIAS:
 
 Responda APENAS com o texto traduzido, sem aspas extras ao redor e sem comentários.`;
 
-  const ai = new GoogleGenAI({
-    apiKey,
-    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-  });
+  const ai = getAiClient(apiKey);
 
   // Single retry on transient upstream/network errors
   let lastError: unknown;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
+        model: 'gemini-3.5-flash-lite',
         system_instruction: systemInstruction,
         input: caption,
+        generation_config: { thinking_level: 'minimal' },
         store: false,
       });
 
@@ -186,7 +198,7 @@ Responda APENAS com o texto traduzido, sem aspas extras ao redor e sem comentár
         throw new Error('Resposta vazia da API Gemini.');
       }
 
-      const translatedText = stripOuterQuotes(rawOutput);
+      const translatedText = stripFromAhofHashtag(stripOuterQuotes(rawOutput));
       return res.status(200).json({ translated: translatedText });
     } catch (error: unknown) {
       lastError = error;
@@ -194,7 +206,7 @@ Responda APENAS com o texto traduzido, sem aspas extras ao redor e sem comentár
       const code = Number(errObj?.status ?? errObj?.code) || 0;
       const isTransient = code === 0 || code === 502 || code === 503 || code === 504;
       if (!isTransient || attempt === 1) break;
-      await new Promise((resolve) => setTimeout(resolve, 600));
+      await new Promise((resolve) => setTimeout(resolve, 250));
     }
   }
 
