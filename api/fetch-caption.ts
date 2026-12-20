@@ -194,12 +194,55 @@ async function safeFetchWithRedirects(
   return null;
 }
 
+async function fetchTikTokPublicApiCaption(url: URL): Promise<string> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 7000);
+
+  try {
+    const endpoint = `https://www.tikwm.com/api/?url=${encodeURIComponent(url.toString())}`;
+    const res = await fetch(endpoint, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; PortalAHOF/1.0)',
+        Accept: 'application/json',
+      },
+      signal: controller.signal,
+    });
+    if (!res.ok) return '';
+    const json = (await res.json()) as {
+      code?: number;
+      data?: { title?: unknown; content_desc?: unknown };
+    };
+    if (json.code !== 0 || !json.data) return '';
+
+    if (Array.isArray(json.data.content_desc)) {
+      const joined = json.data.content_desc
+        .filter((line): line is string => typeof line === 'string')
+        .join('\n')
+        .trim();
+      if (joined) return joined;
+    }
+
+    if (typeof json.data.title === 'string' && json.data.title.trim()) {
+      return json.data.title.trim();
+    }
+
+    return '';
+  } catch {
+    return '';
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
 async function fetchTikTokOEmbedCaption(url: URL): Promise<string> {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 6000);
 
   try {
-    const oembedEndpoint = `https://www.tiktok.com/oembed?url=${encodeURIComponent(url.toString())}`;
+    const cleanUrl = new URL(url.toString());
+    cleanUrl.search = '';
+    cleanUrl.hash = '';
+    const oembedEndpoint = `https://www.tiktok.com/oembed?url=${encodeURIComponent(cleanUrl.toString())}`;
     const res = await fetch(oembedEndpoint, {
       headers: {
         'User-Agent': 'Mozilla/5.0 (compatible; PortalAHOF/1.0)',
@@ -240,16 +283,23 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     const isTikTok = isTikTokHost(validatedUrl.hostname);
 
     if (isTikTok) {
-      // 1. Try oEmbed directly first (works for full tiktok.com/@user/video/... URLs)
-      extracted = await fetchTikTokOEmbedCaption(validatedUrl);
+      // 1. Primary: public TikTok metadata endpoint (supports short vt/vm links, videos, and photo posts)
+      extracted = await fetchTikTokPublicApiCaption(validatedUrl);
 
-      // 2. If empty (e.g. short vt.tiktok.com/vm.tiktok.com link), resolve redirect safely and retry oEmbed
+      // 2. Fallback: official oEmbed + OpenGraph on resolved URL
+      if (!extracted) {
+        extracted = await fetchTikTokOEmbedCaption(validatedUrl);
+      }
+
       if (!extracted) {
         const fetched = await safeFetchWithRedirects(validatedUrl, 'GET');
         if (fetched) {
           extracted = await fetchTikTokOEmbedCaption(fetched.finalUrl);
 
-          // 3. Fallback to OpenGraph tags if oEmbed returned nothing
+          if (!extracted) {
+            extracted = await fetchTikTokPublicApiCaption(fetched.finalUrl);
+          }
+
           if (!extracted && fetched.response.ok) {
             const html = await readLimitedText(fetched.response);
             extracted =
