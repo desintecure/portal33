@@ -1,6 +1,11 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { OFFICIAL_MEMBERS, GlossaryItem, SavedPost } from '../types';
-import { cleanPostLink, copyToClipboard, generatePostText } from '../utils/formatter';
+import {
+  cleanPostLink,
+  copyToClipboard,
+  generatePostText,
+  stripFromAhofHashtag,
+} from '../utils/formatter';
 import {
   Sparkles,
   Copy,
@@ -69,12 +74,21 @@ export const GeneratorCard: React.FC<GeneratorCardProps> = ({
     onConsumeLoadPost?.();
   }, [initialLoadPost, network, onConsumeLoadPost]);
 
+  const isSupportedLinkForNetwork = (rawUrl: string): boolean => {
+    const cleaned = cleanPostLink(rawUrl).toLowerCase();
+    if (!cleaned) return false;
+    return network === 'instagram'
+      ? cleaned.includes('instagram.com')
+      : cleaned.includes('tiktok.com');
+  };
+
   const fetchCaptionFromLink = async (urlToFetch: string) => {
     const cleaned = cleanPostLink(urlToFetch);
-    if (!cleaned || !cleaned.includes('instagram.com') || cleaned === lastFetchedLinkRef.current) {
+    if (!cleaned || !isSupportedLinkForNetwork(urlToFetch) || cleaned === lastFetchedLinkRef.current) {
       return;
     }
 
+    const networkLabel = network === 'instagram' ? 'Instagram' : 'TikTok';
     lastFetchedLinkRef.current = cleaned;
     setIsFetchingCaption(true);
     setFetchNotice('');
@@ -94,8 +108,8 @@ export const GeneratorCard: React.FC<GeneratorCardProps> = ({
 
       const data = (await res.json()) as { caption?: string; message?: string; error?: string };
       if (data.caption) {
-        setCaptionInput(data.caption);
-        setFetchNotice('Legenda do Instagram preenchida automaticamente.');
+        setCaptionInput(stripFromAhofHashtag(data.caption));
+        setFetchNotice(`Legenda do ${networkLabel} preenchida automaticamente.`);
       } else if (data.message || data.error) {
         setFetchNotice(data.message || data.error || '');
       }
@@ -112,8 +126,15 @@ export const GeneratorCard: React.FC<GeneratorCardProps> = ({
     setFetchNotice('');
   };
 
+  const handleLinkPaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
+    const pastedText = e.clipboardData.getData('text');
+    if (pastedText && isSupportedLinkForNetwork(pastedText) && !captionInput.trim()) {
+      void fetchCaptionFromLink(pastedText);
+    }
+  };
+
   const handleLinkBlur = () => {
-    if (linkInput.trim() && network === 'instagram' && !captionInput.trim()) {
+    if (linkInput.trim() && isSupportedLinkForNetwork(linkInput) && !captionInput.trim()) {
       void fetchCaptionFromLink(linkInput);
     }
   };
@@ -164,7 +185,7 @@ export const GeneratorCard: React.FC<GeneratorCardProps> = ({
     setIsGenerating(true);
 
     try {
-      let finalTranslated = captionInput.trim();
+      let finalTranslated = stripFromAhofHashtag(captionInput);
 
       if (finalTranslated) {
         const response = await fetch('/api/translate', {
@@ -262,6 +283,7 @@ export const GeneratorCard: React.FC<GeneratorCardProps> = ({
           type="text"
           value={linkInput}
           onChange={handleLinkChange}
+          onPaste={handleLinkPaste}
           onBlur={handleLinkBlur}
           placeholder={
             network === 'instagram'
@@ -285,7 +307,9 @@ export const GeneratorCard: React.FC<GeneratorCardProps> = ({
         {isFetchingCaption && (
           <p className="text-[11px] text-[#E57FA2] flex items-center gap-1 pl-1">
             <RefreshCw className="w-3 h-3 animate-spin" />
-            <span>Tentando ler a legenda do Instagram...</span>
+            <span>
+              Tentando ler a legenda do {network === 'instagram' ? 'Instagram' : 'TikTok'}...
+            </span>
           </p>
         )}
         {!isFetchingCaption && fetchNotice && (
@@ -306,6 +330,11 @@ export const GeneratorCard: React.FC<GeneratorCardProps> = ({
           placeholder="Cole a legenda original aqui (ou deixe vazio se o post tiver apenas mídia/emojis)"
           className="w-full bg-[#FFF9FB] border border-[#FFD2E2] rounded-xl p-3 text-sm text-[#5E4952] placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-[#FF9EBC] transition-all resize-y"
         />
+        {/#ahof/i.test(captionInput) && (
+          <p className="text-[11px] text-[#E57FA2] pl-1">
+            Tudo a partir de <span className="font-mono font-semibold">#AHOF</span> será cortado automaticamente na postagem.
+          </p>
+        )}
       </div>
 
       {/* Seleção de membro(s) */}

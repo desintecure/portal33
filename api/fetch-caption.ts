@@ -15,11 +15,12 @@ const ALLOWED_HOSTS = new Set([
   'm.instagram.com',
   'tiktok.com',
   'www.tiktok.com',
+  'm.tiktok.com',
   'vt.tiktok.com',
   'vm.tiktok.com',
 ]);
 
-const MAX_REDIRECTS = 3;
+const MAX_REDIRECTS = 5;
 const MAX_BODY_BYTES = 1_500_000;
 
 function parseBody(body: unknown): Record<string, unknown> {
@@ -56,11 +57,23 @@ function validateAllowedUrl(rawInput: string): URL | null {
     return null;
   }
 
-  // Normalize to HTTPS and strip any embedded credentials
   parsed.protocol = 'https:';
   parsed.username = '';
   parsed.password = '';
   return parsed;
+}
+
+function isTikTokHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return host === 'tiktok.com' || host.endsWith('.tiktok.com');
+}
+
+function stripFromAhofHashtag(text: string): string {
+  const match = text.match(/#ahof/i);
+  if (match && match.index !== undefined) {
+    return text.slice(0, match.index).trim();
+  }
+  return text.trim();
 }
 
 function decodeHtmlEntities(input: string): string {
@@ -95,14 +108,20 @@ function extractMetaContent(html: string, propertyName: string): string {
   return match && match[1] ? decodeHtmlEntities(match[1]).trim() : '';
 }
 
-// Instagram og:description often wraps the caption like:
-// `123 likes, 4 comments - ahof_official on December 18, 2026: "actual caption".`
 function cleanInstagramOgDescription(raw: string): string {
   const match = raw.match(/:\s*["“]([\s\S]*)["”]\.?\s*$/);
   if (match && match[1] !== undefined) {
     return match[1].trim();
   }
   return raw.trim();
+}
+
+function cleanTikTokFallbackTitle(raw: string): string {
+  // Remove generic TikTok wrapper titles
+  const trimmed = raw.trim();
+  if (/^tiktok(\s*[-·|•]\s*make your day)?$/i.test(trimmed)) return '';
+  if (/^tiktok\s*[·|•]\s*@[\w.]+$/i.test(trimmed)) return '';
+  return trimmed;
 }
 
 async function readLimitedText(response: Response): Promise<string> {
@@ -132,7 +151,10 @@ async function readLimitedText(response: Response): Promise<string> {
   return result + decoder.decode();
 }
 
-async function safeFetchWithRedirects(initialUrl: URL): Promise<Response | null> {
+async function safeFetchWithRedirects(
+  initialUrl: URL,
+  method: 'GET' | 'HEAD' = 'GET'
+): Promise<{ response: Response; finalUrl: URL } | null> {
   let currentUrl: URL | null = initialUrl;
 
   for (let i = 0; i <= MAX_REDIRECTS; i++) {
@@ -144,6 +166,7 @@ async function safeFetchWithRedirects(initialUrl: URL): Promise<Response | null>
     let response: Response;
     try {
       response = await fetch(currentUrl.toString(), {
+        method,
         headers: {
           'User-Agent': 'Mozilla/5.0 (compatible; PortalAHOF/1.0)',
           Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
@@ -165,10 +188,33 @@ async function safeFetchWithRedirects(initialUrl: URL): Promise<Response | null>
       continue;
     }
 
-    return response;
+    return { response, finalUrl: currentUrl };
   }
 
   return null;
+}
+
+async function fetchTikTokOEmbedCaption(url: URL): Promise<string> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 6000);
+
+  try {
+    const oembedEndpoint = `https://www.tiktok.com/oembed?url=${encodeURIComponent(url.toString())}`;
+    const res = await fetch(oembedEndpoint, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; PortalAHOF/1.0)',
+        Accept: 'application/json',
+      },
+      signal: controller.signal,
+    });
+    if (!res.ok) return '';
+    const data = (await res.json()) as { title?: unknown };
+    return typeof data.title === 'string' ? data.title.trim() : '';
+  } catch {
+    return '';
+  } finally {
+    clearTimeout(timeoutId);
+  }
 }
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
@@ -190,35 +236,68 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       });
     }
 
-    const response = await safeFetchWithRedirects(validatedUrl);
-    if (!response || !response.ok) {
+    let extracted = '';
+    const isTikTok = isTikTokHost(validatedUrl.hostname);
+
+    if (isTikTok) {
+      // 1. Try oEmbed directly first (works for full tiktok.com/@user/video/... URLs)
+      extracted = await fetchTikTokOEmbedCaption(validatedUrl);
+
+      // 2. If empty (e.g. short vt.tiktok.com/vm.tiktok.com link), resolve redirect safely and retry oEmbed
+      if (!extracted) {
+        const fetched = await safeFetchWithRedirects(validatedUrl, 'GET');
+        if (fetched) {
+          extracted = await fetchTikTokOEmbedCaption(fetched.finalUrl);
+
+          // 3. Fallback to OpenGraph tags if oEmbed returned nothing
+          if (!extracted && fetched.response.ok) {
+            const html = await readLimitedText(fetched.response);
+            extracted =
+              cleanTikTokFallbackTitle(extractMetaContent(html, 'og:description')) ||
+              cleanTikTokFallbackTitle(extractMetaContent(html, 'og:title'));
+          }
+        }
+      }
+    } else {
+      const fetched = await safeFetchWithRedirects(validatedUrl, 'GET');
+      if (!fetched || !fetched.response.ok) {
+        return res.status(200).json({
+          caption: '',
+          message: 'Não foi possível ler a legenda automaticamente. Cole a legenda manualmente na Caixa 2.',
+        });
+      }
+
+      const html = await readLimitedText(fetched.response);
+      extracted = extractMetaContent(html, 'og:description');
+      if (extracted) {
+        extracted = cleanInstagramOgDescription(extracted);
+      }
+      if (!extracted) {
+        extracted = extractMetaContent(html, 'og:title');
+      }
+      if (/^instagram$/i.test(extracted) || /^(entrar|login)\s*[•·-]\s*instagram$/i.test(extracted)) {
+        extracted = '';
+      }
+    }
+
+    const hadTextBeforeCut = extracted.trim().length > 0;
+    const cleanedCaption = stripFromAhofHashtag(extracted);
+    const networkLabel = isTikTok ? 'TikTok' : 'Instagram';
+
+    if (!cleanedCaption && hadTextBeforeCut) {
       return res.status(200).json({
         caption: '',
-        message: 'Não foi possível ler a legenda automaticamente. Cole a legenda manualmente na Caixa 2.',
+        message: `Legenda lida do ${networkLabel}, mas continha apenas hashtags a partir de #AHOF.`,
       });
     }
 
-    const html = await readLimitedText(response);
-    let extracted = extractMetaContent(html, 'og:description');
-
-    if (extracted && validatedUrl.hostname.toLowerCase().includes('instagram.com')) {
-      extracted = cleanInstagramOgDescription(extracted);
-    }
-
-    if (!extracted) {
-      extracted = extractMetaContent(html, 'og:title');
-    }
-
-    // Filter out generic Instagram login/brand fallback strings
-    if (/^instagram$/i.test(extracted) || /^entrar • instagram$/i.test(extracted) || /^login • instagram$/i.test(extracted)) {
-      extracted = '';
-    }
-
     return res.status(200).json({
-      caption: extracted,
-      ...(extracted
+      caption: cleanedCaption,
+      ...(cleanedCaption
         ? {}
-        : { message: 'O Instagram não liberou a legenda automaticamente para este post. Cole-a manualmente na Caixa 2.' }),
+        : {
+            message: `O ${networkLabel} não liberou a legenda automaticamente para este post. Cole-a manualmente na Caixa 2.`,
+          }),
     });
   } catch (error) {
     console.error('Fetch caption error:', error);

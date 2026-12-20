@@ -93,6 +93,14 @@ function extractFriendlyErrorMessage(error: unknown): { status: number; message:
   };
 }
 
+function stripFromAhofHashtag(text: string): string {
+  const match = text.match(/#ahof/i);
+  if (match && match.index !== undefined) {
+    return text.slice(0, match.index).trim();
+  }
+  return text.trim();
+}
+
 export default async function handler(req: ApiRequest, res: ApiResponse) {
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
 
@@ -102,7 +110,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
 
   const body = parseBody(req.body);
   const rawCaption = typeof body.caption === 'string' ? body.caption : '';
-  const caption = rawCaption.trim();
+  const caption = stripFromAhofHashtag(rawCaption);
 
   if (!caption) {
     return res.status(200).json({ translated: '' });

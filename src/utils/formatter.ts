@@ -81,6 +81,19 @@ export interface PostFormatParams {
   link: string;
 }
 
+/**
+ * Cuts the caption starting at the first occurrence of #AHOF (case-insensitive)
+ * and trims surrounding whitespace.
+ */
+export function stripFromAhofHashtag(text: string): string {
+  if (!text) return '';
+  const match = text.match(/#ahof/i);
+  if (match && match.index !== undefined) {
+    return text.slice(0, match.index).trim();
+  }
+  return text.trim();
+}
+
 export function generatePostText({
   memberName,
   memberEmoji,
@@ -90,7 +103,7 @@ export function generatePostText({
   link,
 }: PostFormatParams): string {
   const cleanedLink = cleanPostLink(link);
-  const trimmedCaption = caption ? caption.trim() : '';
+  const trimmedCaption = stripFromAhofHashtag(caption || '');
 
   const parts: string[] = [];
   if (isGroup) {
